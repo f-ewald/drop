@@ -1,0 +1,5 @@
+.git
+e2e
+web/node_modules
+web/dist
+data
