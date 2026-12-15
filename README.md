@@ -16,6 +16,24 @@ using the `blueprint` theme of `@f-ewald/components`.
   makes it 30 days. Cookies are `__Host-` prefixed, `Secure`, `HttpOnly`, `SameSite=Strict`.
 - Every state-changing request also has its `Origin` checked.
 
+## Sharing and receiving files
+
+- **Folders + search**: single-level folders; search and folder filtering run in the browser.
+- **Publish**: serves a file at `/p/f/<id>/<name>` (unguessable, unlisted). Unpublish takes effect within about a minute.
+- **Share links** (`/s/<token>`): expiry plus an optional download cap. The link opens a landing page; only its
+  Download button (a POST) counts, so chat previews can't use it up. Ranged/resumed downloads each count.
+- **Upload links** (`/u/<token>`): pre-signed, single-use, expiring, size-capped; a stranger sends exactly one file
+  into a private folder (default `Inbox`) and sees nothing else. A rejected file doesn't use up the link.
+- **Upload tokens**: `Authorization: Bearer drop_…` can only `POST /api/files` (for scripts and iOS Shortcuts),
+  e.g. `curl -H "Authorization: Bearer $TOKEN" -F file=@a.jpg "https://drop.fewald.net/api/files?folder=Phone"`.
+- **Paste** an image or text anywhere on the page to upload it.
+- Adding/removing passkeys, enrollment codes and tokens need a "Remember this device" session.
+
+## Metrics
+
+`:9464/metrics` (own port, not routed publicly; `DROP_METRICS_ADDR`, empty disables): request counts and latency by
+route pattern, uploads/downloads/sign-ins, storage and quota, plus Go runtime and process metrics.
+
 ## Uploads
 
 One file per request (stays under Cloudflare's 100 MB body limit), extension allow-list plus magic-byte
@@ -36,11 +54,12 @@ Anything in `DROP_PUBLIC_DIR` is served read-only at `/p/` (no directory listing
 | `DROP_MAX_FILE_BYTES` | 100 MiB | per file |
 | `DROP_QUOTA_BYTES` | 10 GiB | total stored |
 | `DROP_SESSION_MINUTES` / `DROP_REMEMBER_DAYS` | 60 / 30 | session lengths |
+| `DROP_METRICS_ADDR` | `:9464` | Prometheus listener |
 
 ## Develop and test
 
 ```
-go test ./...                       # backend
+go test -race ./...                 # backend
 cd web && npm ci && npm run build   # frontend into web/dist (embedded into the binary)
 node e2e/run.mjs                    # real passkey ceremonies in Chrome with a virtual authenticator
 ```

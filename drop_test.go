@@ -36,11 +36,16 @@ func testApp(t *testing.T) (*app, http.Handler) {
 	return a, h
 }
 
-// signIn mints a session directly, bypassing WebAuthn (covered by the browser e2e).
-func signIn(t *testing.T, a *app) *http.Cookie {
+// signIn mints a short, non-remembered session directly, bypassing WebAuthn (covered by the browser e2e).
+func signIn(t *testing.T, a *app) *http.Cookie { return mint(t, a, false) }
+
+// signInTrusted is a "Remember this device" session.
+func signInTrusted(t *testing.T, a *app) *http.Cookie { return mint(t, a, true) }
+
+func mint(t *testing.T, a *app, remember bool) *http.Cookie {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	if err := a.newSession(rec, false); err != nil {
+	if err := a.newSession(rec, remember); err != nil {
 		t.Fatal(err)
 	}
 	return rec.Result().Cookies()[0]
@@ -62,13 +67,22 @@ func do(h http.Handler, method, path string, body []byte, ctype string, c *http.
 	return rec
 }
 
-func upload(h http.Handler, c *http.Cookie, name string, data []byte) *httptest.ResponseRecorder {
+func multipartBody(name string, data []byte) ([]byte, string) {
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	fw, _ := mw.CreateFormFile("file", name)
 	fw.Write(data)
 	mw.Close()
-	return do(h, "POST", "/api/files", buf.Bytes(), mw.FormDataContentType(), c)
+	return buf.Bytes(), mw.FormDataContentType()
+}
+
+func uploadTo(h http.Handler, c *http.Cookie, path, name string, data []byte) *httptest.ResponseRecorder {
+	body, ctype := multipartBody(name, data)
+	return do(h, "POST", path, body, ctype, c)
+}
+
+func upload(h http.Handler, c *http.Cookie, name string, data []byte) *httptest.ResponseRecorder {
+	return uploadTo(h, c, "/api/files", name, data)
 }
 
 var png = append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 64)...)
@@ -79,6 +93,8 @@ func TestPrivateEndpointsNeedSession(t *testing.T) {
 		{"GET", "/api/files"}, {"POST", "/api/files"}, {"GET", "/api/files/" + strings.Repeat("a", 32)},
 		{"DELETE", "/api/files/" + strings.Repeat("a", 32)}, {"POST", "/api/enroll-code"},
 		{"GET", "/api/credentials"}, {"DELETE", "/api/credentials/abc"},
+		{"PATCH", "/api/files/" + strings.Repeat("a", 32)}, {"POST", "/api/files/" + strings.Repeat("a", 32) + "/shares"},
+		{"GET", "/api/shares"}, {"DELETE", "/api/shares/x"}, {"GET", "/api/tokens"}, {"POST", "/api/tokens"}, {"DELETE", "/api/tokens/x"},
 	} {
 		if rec := do(h, tc[0], tc[1], nil, "", nil); rec.Code != 401 {
 			t.Errorf("%s %s without session = %d, want 401", tc[0], tc[1], rec.Code)
@@ -281,7 +297,7 @@ func TestPublicDirNoListing(t *testing.T) {
 
 func TestCannotDeleteLastCredential(t *testing.T) {
 	a, h := testApp(t)
-	c := signIn(t, a)
+	c := signInTrusted(t, a)
 	a.db.Exec(`INSERT INTO credentials(id,name,data,created_at) VALUES(x'01','a','{}',1)`)
 	rec := do(h, "DELETE", "/api/credentials/"+base64.RawURLEncoding.EncodeToString([]byte{1}), nil, "", c)
 	if rec.Code != 409 {

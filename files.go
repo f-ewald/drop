@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +34,8 @@ var inlineTypes = map[string]bool{"image/jpeg": true, "image/png": true, "image/
 
 var idRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
+const fileCols = `id,name,size,content_type,inline,uploaded_at,folder,published`
+
 type fileMeta struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -40,24 +43,45 @@ type fileMeta struct {
 	ContentType string `json:"content_type"`
 	Inline      bool   `json:"inline"`
 	UploadedAt  int64  `json:"uploaded_at"`
+	Folder      string `json:"folder"`
+	Published   bool   `json:"published"`
+}
+
+type scanner interface{ Scan(dest ...any) error }
+
+func scanFile(r scanner) (m fileMeta, err error) {
+	err = r.Scan(&m.ID, &m.Name, &m.Size, &m.ContentType, &m.Inline, &m.UploadedAt, &m.Folder, &m.Published)
+	return
 }
 
 var errUnsupported = errors.New("file type not allowed")
 
-// cleanName keeps only a display name: no path parts, no control characters.
-func cleanName(s string) string {
-	s = filepath.Base(strings.ReplaceAll(s, `\`, "/"))
-	s = strings.Map(func(r rune) rune {
+func stripControl(s string) string {
+	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return -1
 		}
 		return r
 	}, s)
+}
+
+// cleanName keeps only a display name: no path parts, no control characters.
+func cleanName(s string) string {
+	s = stripControl(filepath.Base(strings.ReplaceAll(s, `\`, "/")))
 	if len(s) > 200 {
 		s = strings.ToValidUTF8(s[:200], "")
 	}
 	if s == "" || s == "." || s == ".." || s == "/" {
 		return "file"
+	}
+	return s
+}
+
+// cleanFolder normalizes a single-level folder name; "" means no folder.
+func cleanFolder(s string) string {
+	s = strings.TrimSpace(stripControl(strings.NewReplacer("/", "-", `\`, "-").Replace(s)))
+	if len(s) > 60 {
+		s = strings.TrimSpace(strings.ToValidUTF8(s[:60], ""))
 	}
 	return s
 }
@@ -85,24 +109,55 @@ func (a *app) usedBytes() int64 {
 	return n
 }
 
+type uploadErr struct {
+	status int
+	msg    string
+}
+
+func (e *uploadErr) Error() string { return e.msg }
+
 func (a *app) handleUpload(w http.ResponseWriter, r *http.Request) {
-	// One file per request: keeps every request under Cloudflare's body limit.
-	r.Body = http.MaxBytesReader(w, r.Body, a.cfg.maxFile+(1<<20))
-	if r.ContentLength > 0 && a.usedBytes()+r.ContentLength > a.cfg.quota {
-		writeErr(w, http.StatusInsufficientStorage, "storage quota reached")
+	m, ue := a.receive(w, r, cleanFolder(r.URL.Query().Get("folder")), a.cfg.maxFile)
+	a.countUpload("api", ue)
+	if ue != nil {
+		writeErr(w, ue.status, ue.msg)
 		return
+	}
+	writeJSON(w, http.StatusCreated, m)
+}
+
+func (a *app) countUpload(source string, ue *uploadErr) {
+	result := "ok"
+	if ue != nil {
+		result = map[int]string{415: "rejected_type", 413: "too_large", 507: "quota", 400: "bad_request"}[ue.status]
+		if result == "" {
+			result = "error"
+		}
+	}
+	a.metrics.uploads.WithLabelValues(source, result).Inc()
+}
+
+// receive stores the single file in a multipart request and records it. It writes
+// nothing to w itself (w is only needed for MaxBytesReader), so both the JSON API
+// and the public upload-link form can turn a failure into their own response.
+func (a *app) receive(w http.ResponseWriter, r *http.Request, folder string, maxFile int64) (fileMeta, *uploadErr) {
+	fail := func(status int, msg string) (fileMeta, *uploadErr) {
+		return fileMeta{}, &uploadErr{status, msg}
+	}
+	// One file per request: keeps every request under Cloudflare's body limit.
+	r.Body = http.MaxBytesReader(w, r.Body, maxFile+(1<<20))
+	if r.ContentLength > 0 && a.usedBytes()+r.ContentLength > a.cfg.quota {
+		return fail(http.StatusInsufficientStorage, "storage quota reached")
 	}
 	mr, err := r.MultipartReader()
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "expected a multipart upload")
-		return
+		return fail(http.StatusBadRequest, "expected a multipart upload")
 	}
 	var part *multipart.Part
 	for {
 		p, err := mr.NextPart()
 		if err != nil {
-			writeErr(w, http.StatusBadRequest, "no file in upload")
-			return
+			return fail(http.StatusBadRequest, "no file in upload")
 		}
 		if p.FormName() == "file" && p.FileName() != "" {
 			part = p
@@ -115,58 +170,52 @@ func (a *app) handleUpload(w http.ResponseWriter, r *http.Request) {
 	head, _ := br.Peek(512)
 	ctype, inline, err := checkType(name, head)
 	if err != nil {
-		writeErr(w, http.StatusUnsupportedMediaType, err.Error())
-		return
+		return fail(http.StatusUnsupportedMediaType, err.Error())
 	}
 
 	tmp, err := os.CreateTemp(a.tmpDir(), "up-*")
 	if err != nil {
 		slog.Error("create temp", "err", err)
-		writeErr(w, 500, "internal error")
-		return
+		return fail(500, "internal error")
 	}
 	defer os.Remove(tmp.Name()) // no-op after a successful rename
 	defer tmp.Close()
 
-	size, err := io.Copy(tmp, io.LimitReader(br, a.cfg.maxFile+1))
+	size, err := io.Copy(tmp, io.LimitReader(br, maxFile+1))
 	if err != nil {
-		writeErr(w, http.StatusRequestEntityTooLarge, "upload failed or too large")
-		return
+		return fail(http.StatusRequestEntityTooLarge, "upload failed or too large")
 	}
-	if size > a.cfg.maxFile {
-		writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("file is larger than %d MB", a.cfg.maxFile>>20))
-		return
+	if size > maxFile {
+		return fail(http.StatusRequestEntityTooLarge, fmt.Sprintf("file is larger than %d MB", maxFile>>20))
 	}
 	if err := tmp.Close(); err != nil {
-		writeErr(w, 500, "internal error")
-		return
+		return fail(500, "internal error")
 	}
 
-	m := fileMeta{ID: fmt.Sprintf("%x", randomBytes(16)), Name: name, Size: size, ContentType: ctype, Inline: inline, UploadedAt: time.Now().Unix()}
+	m := fileMeta{ID: fmt.Sprintf("%x", randomBytes(16)), Name: name, Size: size, ContentType: ctype, Inline: inline,
+		UploadedAt: time.Now().Unix(), Folder: folder}
 	a.filesMu.Lock() // serialize so concurrent uploads can't jointly overshoot the quota
 	defer a.filesMu.Unlock()
 	if a.usedBytes()+size > a.cfg.quota {
-		writeErr(w, http.StatusInsufficientStorage, "storage quota reached")
-		return
+		return fail(http.StatusInsufficientStorage, "storage quota reached")
 	}
 	if err := os.Rename(tmp.Name(), a.filePath(m.ID)); err != nil {
 		slog.Error("rename upload", "err", err)
-		writeErr(w, 500, "internal error")
-		return
+		return fail(500, "internal error")
 	}
-	if _, err := a.db.Exec(`INSERT INTO files(id,name,size,content_type,inline,uploaded_at) VALUES(?,?,?,?,?,?)`,
-		m.ID, m.Name, m.Size, m.ContentType, m.Inline, m.UploadedAt); err != nil {
+	if _, err := a.db.Exec(`INSERT INTO files(`+fileCols+`) VALUES(?,?,?,?,?,?,?,?)`,
+		m.ID, m.Name, m.Size, m.ContentType, m.Inline, m.UploadedAt, m.Folder, m.Published); err != nil {
 		os.Remove(a.filePath(m.ID))
 		slog.Error("insert file", "err", err)
-		writeErr(w, 500, "internal error")
-		return
+		return fail(500, "internal error")
 	}
-	slog.Info("uploaded", "id", m.ID, "name", m.Name, "size", m.Size)
-	writeJSON(w, http.StatusCreated, m)
+	a.metrics.uploadBytes.Add(float64(size))
+	slog.Info("uploaded", "id", m.ID, "name", m.Name, "size", m.Size, "folder", m.Folder)
+	return m, nil
 }
 
 func (a *app) handleListFiles(w http.ResponseWriter, r *http.Request) {
-	rows, err := a.db.Query(`SELECT id,name,size,content_type,inline,uploaded_at FROM files ORDER BY uploaded_at DESC, id`)
+	rows, err := a.db.Query(`SELECT ` + fileCols + ` FROM files ORDER BY uploaded_at DESC, id`)
 	if err != nil {
 		writeErr(w, 500, "internal error")
 		return
@@ -174,8 +223,7 @@ func (a *app) handleListFiles(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	out := []fileMeta{}
 	for rows.Next() {
-		var m fileMeta
-		if rows.Scan(&m.ID, &m.Name, &m.Size, &m.ContentType, &m.Inline, &m.UploadedAt) == nil {
+		if m, err := scanFile(rows); err == nil {
 			out = append(out, m)
 		}
 	}
@@ -183,13 +231,34 @@ func (a *app) handleListFiles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) lookup(id string) (fileMeta, bool) {
-	var m fileMeta
 	if !idRe.MatchString(id) {
-		return m, false
+		return fileMeta{}, false
 	}
-	err := a.db.QueryRow(`SELECT id,name,size,content_type,inline,uploaded_at FROM files WHERE id=?`, id).
-		Scan(&m.ID, &m.Name, &m.Size, &m.ContentType, &m.Inline, &m.UploadedAt)
+	m, err := scanFile(a.db.QueryRow(`SELECT `+fileCols+` FROM files WHERE id=?`, id))
 	return m, err == nil
+}
+
+// serveFile writes a stored file with the hardening headers every download shares.
+// Only safe raster images are shown inline, and only when allowInline is set.
+func (a *app) serveFile(w http.ResponseWriter, r *http.Request, m fileMeta, allowInline bool, cache string) {
+	f, err := os.Open(a.filePath(m.ID))
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "not found")
+		return
+	}
+	defer f.Close()
+	disp, ctype := "attachment", "application/octet-stream"
+	if m.Inline && allowInline {
+		disp, ctype = "inline", m.ContentType
+	}
+	h := w.Header()
+	h.Set("Content-Type", ctype)
+	h.Set("Content-Disposition", mime.FormatMediaType(disp, map[string]string{"filename": m.Name}))
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	h.Set("Cache-Control", cache)
+	h.Set("X-Robots-Tag", "noindex")
+	http.ServeContent(w, r, "", time.Unix(m.UploadedAt, 0), f)
 }
 
 func (a *app) handleDownload(w http.ResponseWriter, r *http.Request) {
@@ -198,23 +267,50 @@ func (a *app) handleDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not found")
 		return
 	}
-	f, err := os.Open(a.filePath(m.ID))
-	if err != nil {
+	a.metrics.downloads.WithLabelValues("private").Inc()
+	a.serveFile(w, r, m, r.URL.Query().Get("download") != "1", "private, no-store")
+}
+
+// handlePublic serves a published file to anyone with its unguessable link.
+// The name segment is cosmetic (it makes the URL read well and keeps the extension).
+func (a *app) handlePublic(w http.ResponseWriter, r *http.Request) {
+	m, ok := a.lookup(r.PathValue("id"))
+	if !ok || !m.Published {
+		http.NotFound(w, r)
+		return
+	}
+	a.metrics.downloads.WithLabelValues("public").Inc()
+	// Short cache: unpublishing should take effect within about a minute, even behind Cloudflare.
+	a.serveFile(w, r, m, true, "public, max-age=60")
+}
+
+// handlePatchFile moves a file to a folder and/or publishes / unpublishes it.
+func (a *app) handlePatchFile(w http.ResponseWriter, r *http.Request) {
+	m, ok := a.lookup(r.PathValue("id"))
+	if !ok {
 		writeErr(w, http.StatusNotFound, "not found")
 		return
 	}
-	defer f.Close()
-	disp, ctype := "attachment", "application/octet-stream"
-	if m.Inline && r.URL.Query().Get("download") != "1" {
-		disp, ctype = "inline", m.ContentType
+	var in struct {
+		Folder    *string `json:"folder"`
+		Published *bool   `json:"published"`
 	}
-	h := w.Header()
-	h.Set("Content-Type", ctype)
-	h.Set("Content-Disposition", mime.FormatMediaType(disp, map[string]string{"filename": m.Name}))
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
-	h.Set("Cache-Control", "private, no-store")
-	http.ServeContent(w, r, "", time.Unix(m.UploadedAt, 0), f)
+	r.Body = http.MaxBytesReader(w, r.Body, maxAuthBody)
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	if in.Folder != nil {
+		m.Folder = cleanFolder(*in.Folder)
+	}
+	if in.Published != nil {
+		m.Published = *in.Published
+	}
+	if _, err := a.db.Exec(`UPDATE files SET folder=?, published=? WHERE id=?`, m.Folder, m.Published, m.ID); err != nil {
+		writeErr(w, 500, "internal error")
+		return
+	}
+	writeJSON(w, 200, m)
 }
 
 func (a *app) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
@@ -223,6 +319,8 @@ func (a *app) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not found")
 		return
 	}
+	// Links die with the file.
+	a.db.Exec(`DELETE FROM shares WHERE file_id=?`, m.ID)
 	if _, err := a.db.Exec(`DELETE FROM files WHERE id=?`, m.ID); err != nil {
 		writeErr(w, 500, "internal error")
 		return

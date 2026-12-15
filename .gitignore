@@ -3,3 +3,4 @@ web/dist/*
 !web/dist/.gitkeep
 data/
 .DS_Store
+/drop

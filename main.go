@@ -28,9 +28,9 @@ import (
 var distFS embed.FS
 
 type config struct {
-	addr, dataDir, publicDir, origin, rpID string
-	maxFile, quota                         int64
-	sessionTTL, rememberTTL                time.Duration
+	addr, metricsAddr, dataDir, publicDir, origin, rpID string
+	maxFile, quota                                      int64
+	sessionTTL, rememberTTL                             time.Duration
 }
 
 type app struct {
@@ -40,6 +40,8 @@ type app struct {
 	ceremonies ceremonyStore
 	perIP      *limiter
 	global     *limiter
+	shareLimit *limiter
+	metrics    *metrics
 	filesMu    sync.Mutex
 }
 
@@ -60,6 +62,7 @@ func envInt(key string, def int64) int64 {
 func loadConfig() (config, error) {
 	c := config{
 		addr:        env("DROP_ADDR", ":8080"),
+		metricsAddr: env("DROP_METRICS_ADDR", ":9464"),
 		dataDir:     env("DROP_DATA", "/data"),
 		publicDir:   env("DROP_PUBLIC_DIR", "/public"),
 		origin:      strings.TrimRight(env("DROP_ORIGIN", "https://drop.fewald.net"), "/"),
@@ -94,7 +97,10 @@ func newApp(cfg config) (*app, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &app{cfg: cfg, db: db, wa: wa, perIP: newLimiter(20, time.Minute), global: newLimiter(120, time.Minute)}, nil
+	a := &app{cfg: cfg, db: db, wa: wa, perIP: newLimiter(20, time.Minute), global: newLimiter(120, time.Minute),
+		shareLimit: newLimiter(60, time.Minute)}
+	a.metrics = newMetrics(a)
+	return a, nil
 }
 
 const csp = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; " +
@@ -156,14 +162,34 @@ func (a *app) routes() (http.Handler, error) {
 	mux.HandleFunc("POST /api/login/finish", a.throttle(a.handleLoginFinish))
 	mux.HandleFunc("POST /api/logout", a.handleLogout)
 
-	mux.HandleFunc("POST /api/enroll-code", a.require(a.handleEnrollCode))
+	mux.HandleFunc("POST /api/enroll-code", a.requireTrusted(a.handleEnrollCode))
 	mux.HandleFunc("GET /api/credentials", a.require(a.handleListCredentials))
-	mux.HandleFunc("DELETE /api/credentials/{id}", a.require(a.handleDeleteCredential))
+	mux.HandleFunc("DELETE /api/credentials/{id}", a.requireTrusted(a.handleDeleteCredential))
+
+	mux.HandleFunc("GET /api/tokens", a.requireTrusted(a.handleListTokens))
+	mux.HandleFunc("POST /api/tokens", a.requireTrusted(a.handleCreateToken))
+	mux.HandleFunc("DELETE /api/tokens/{id}", a.requireTrusted(a.handleDeleteToken))
 
 	mux.HandleFunc("GET /api/files", a.require(a.handleListFiles))
-	mux.HandleFunc("POST /api/files", a.require(a.handleUpload))
+	mux.HandleFunc("POST /api/files", a.requireUploader(a.handleUpload)) // session or upload token
 	mux.HandleFunc("GET /api/files/{id}", a.require(a.handleDownload))
+	mux.HandleFunc("PATCH /api/files/{id}", a.require(a.handlePatchFile))
 	mux.HandleFunc("DELETE /api/files/{id}", a.require(a.handleDeleteFile))
+
+	mux.HandleFunc("POST /api/files/{id}/shares", a.require(a.handleCreateShare))
+	mux.HandleFunc("GET /api/shares", a.require(a.handleListShares))
+	mux.HandleFunc("DELETE /api/shares/{id}", a.require(a.handleRevokeShare))
+
+	mux.HandleFunc("POST /api/upload-links", a.require(a.handleCreateUploadLink))
+	mux.HandleFunc("GET /api/upload-links", a.require(a.handleListUploadLinks))
+	mux.HandleFunc("DELETE /api/upload-links/{id}", a.require(a.handleRevokeUploadLink))
+
+	// Public, no session: share links, upload links and published files. All unguessable URLs.
+	mux.HandleFunc("GET /u/{token}", a.limitShares(a.handleUploadPage))
+	mux.HandleFunc("POST /u/{token}", a.limitShares(a.handleUploadSubmit))
+	mux.HandleFunc("GET /s/{token}", a.limitShares(a.handleShareLanding))
+	mux.HandleFunc("POST /s/{token}/download", a.limitShares(a.handleShareDownload))
+	mux.HandleFunc("GET /p/f/{id}/{name}", a.limitShares(a.handlePublic))
 
 	// Public static files: whatever the host puts in DROP_PUBLIC_DIR, read-only.
 	mux.Handle("/p/", http.StripPrefix("/p/", http.FileServer(noListFS{http.Dir(a.cfg.publicDir)})))
@@ -177,7 +203,19 @@ func (a *app) routes() (http.Handler, error) {
 		}
 		assets.ServeHTTP(w, r)
 	})
-	return a.secure(mux), nil
+	return a.instrument(a.secure(mux)), nil
+}
+
+// limitShares keeps token-guessing and hammering of the public endpoints cheap to refuse.
+func (a *app) limitShares(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !a.shareLimit.allow(clientIP(r)) {
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
+		h(w, r)
+	}
 }
 
 func (a *app) janitor(ctx context.Context) {
@@ -192,6 +230,7 @@ func (a *app) janitor(ctx context.Context) {
 			a.ceremonies.sweep()
 			a.perIP.sweep()
 			a.global.sweep()
+			a.shareLimit.sweep()
 			// Leftovers from an upload that died mid-copy.
 			if ents, err := os.ReadDir(a.tmpDir()); err == nil {
 				for _, e := range ents {
@@ -236,6 +275,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go a.janitor(ctx)
+	a.serveMetrics(cfg.metricsAddr)
 
 	srv := &http.Server{
 		Addr: cfg.addr, Handler: h,

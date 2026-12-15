@@ -13,6 +13,36 @@ export interface FileMeta {
   content_type: string
   inline: boolean
   uploaded_at: number
+  folder: string
+  published: boolean
+}
+
+export interface Share {
+  id: string
+  file_id: string
+  file_name: string
+  created_at: number
+  expires_at: number
+  max_downloads: number
+  downloads: number
+}
+
+export interface UploadLink {
+  id: string
+  note: string
+  folder: string
+  created_at: number
+  expires_at: number
+  max_bytes: number
+  state: 'open' | 'uploading' | 'received'
+  file_name?: string
+}
+
+export interface Token {
+  id: string
+  name: string
+  created_at: number
+  last_used_at: number
 }
 
 export interface FileList {
@@ -31,6 +61,7 @@ export interface Passkey {
 
 export interface SessionInfo {
   authenticated: boolean
+  trusted: boolean
   enrolled: boolean
 }
 
@@ -50,10 +81,10 @@ export async function api<T = unknown>(path: string, init: RequestInit & { json?
 }
 
 /** Uploads one file with progress; one request per file keeps each under Cloudflare's body limit. */
-export function uploadFile(file: File, onProgress: (fraction: number) => void): Promise<FileMeta> {
+export function uploadFile(file: File, folder: string, onProgress: (fraction: number) => void): Promise<FileMeta> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    xhr.open('POST', '/api/files')
+    xhr.open('POST', '/api/files' + (folder ? `?folder=${encodeURIComponent(folder)}` : ''))
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total)
     xhr.onerror = () => reject(new ApiError(0, 'network error'))
     xhr.onload = () => {

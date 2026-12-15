@@ -222,14 +222,40 @@ func sessionHash(r *http.Request) []byte {
 	return hash(raw)
 }
 
-func (a *app) authed(r *http.Request) bool {
+// session reports whether the request has a live session and whether it is
+// "trusted", i.e. signed in with "Remember this device" ticked.
+func (a *app) session(r *http.Request) (ok, trusted bool) {
 	h := sessionHash(r)
 	if h == nil {
-		return false
+		return false, false
 	}
 	var exp int64
-	err := a.db.QueryRow(`SELECT expires_at FROM sessions WHERE hash=?`, h).Scan(&exp)
-	return err == nil && time.Now().Unix() < exp
+	var remember bool
+	if a.db.QueryRow(`SELECT expires_at,remember FROM sessions WHERE hash=?`, h).Scan(&exp, &remember) != nil {
+		return false, false
+	}
+	ok = time.Now().Unix() < exp
+	return ok, ok && remember
+}
+
+func (a *app) authed(r *http.Request) bool { ok, _ := a.session(r); return ok }
+
+// requireTrusted guards what a stolen or borrowed session must not be able to do:
+// add passkeys, mint enrollment codes, manage upload tokens. A public computer's
+// short session can still upload, browse and share, but can't make itself permanent.
+func (a *app) requireTrusted(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ok, trusted := a.session(r)
+		if !ok {
+			writeErr(w, http.StatusUnauthorized, "sign in required")
+			return
+		}
+		if !trusted {
+			writeErr(w, http.StatusForbidden, "sign in with \"Remember this device\" on a device you own to do this")
+			return
+		}
+		h(w, r)
+	}
 }
 
 func (a *app) require(h http.HandlerFunc) http.HandlerFunc {
@@ -260,7 +286,8 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 func (a *app) handleSession(w http.ResponseWriter, r *http.Request) {
 	var n int
 	a.db.QueryRow(`SELECT COUNT(*) FROM credentials`).Scan(&n)
-	writeJSON(w, 200, map[string]any{"authenticated": a.authed(r), "enrolled": n > 0})
+	ok, trusted := a.session(r)
+	writeJSON(w, 200, map[string]any{"authenticated": ok, "trusted": trusted, "enrolled": n > 0})
 }
 
 func (a *app) handleRegisterBegin(w http.ResponseWriter, r *http.Request) {
@@ -269,12 +296,15 @@ func (a *app) handleRegisterBegin(w http.ResponseWriter, r *http.Request) {
 	json.NewDecoder(r.Body).Decode(&in) // empty body is fine for signed-in users
 
 	c := ceremony{}
-	if !a.authed(r) {
+	if ok, trusted := a.session(r); !ok {
 		c.code = normalizeCode(in.Code)
 		if !a.codeValid(c.code) {
 			writeErr(w, http.StatusForbidden, "that enrollment code is invalid or expired")
 			return
 		}
+	} else if !trusted {
+		writeErr(w, http.StatusForbidden, "sign in with \"Remember this device\" on a device you own to add a passkey")
+		return
 	}
 	o, err := a.loadOwner()
 	if err != nil {
@@ -307,7 +337,8 @@ func (a *app) handleRegisterFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	// A ceremony started with a code can only finish without a session (and vice
 	// versa), so a stolen ceremony id can't be completed from the other side.
-	if (c.code == nil) != a.authed(r) {
+	ok, trusted := a.session(r)
+	if (c.code == nil) != ok || (c.code == nil && !trusted) {
 		writeErr(w, http.StatusForbidden, "not allowed")
 		return
 	}
@@ -345,6 +376,7 @@ func (a *app) handleRegisterFinish(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	a.metrics.enrollments.Inc()
 	slog.Info("passkey registered", "name", name)
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
@@ -379,11 +411,13 @@ func (a *app) handleLoginFinish(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxAuthBody)
 	_, cred, err := a.wa.FinishPasskeyLogin(handler, c.sd, r)
 	if err != nil {
+		a.metrics.logins.WithLabelValues("failed").Inc()
 		slog.Warn("finish login", "err", err, "ip", clientIP(r))
 		writeErr(w, http.StatusUnauthorized, "passkey sign-in failed")
 		return
 	}
 	if cred.Authenticator.CloneWarning {
+		a.metrics.logins.WithLabelValues("failed").Inc()
 		slog.Error("credential counter went backwards, refusing", "ip", clientIP(r))
 		writeErr(w, http.StatusUnauthorized, "passkey sign-in failed")
 		return
@@ -395,6 +429,7 @@ func (a *app) handleLoginFinish(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "internal error")
 		return
 	}
+	a.metrics.logins.WithLabelValues("ok").Inc()
 	slog.Info("signed in", "ip", clientIP(r))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
