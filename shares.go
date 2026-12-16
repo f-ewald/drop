@@ -110,16 +110,18 @@ func (a *app) shareFor(token string) (shareMeta, fileMeta, bool) {
 const pageHead = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>{{.Title}}</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
 body{margin:0;min-height:100svh;background:#f0f0f0;color:#17160f;font:14px/1.5 "Space Mono",ui-monospace,SFMono-Regular,Menlo,monospace;display:grid;place-items:center;padding:1rem}
 main{background:#fff;border:1.5px solid #8f8f8c;padding:1.5rem;max-width:30rem;width:100%}
+.logo{display:block;width:2rem;height:2rem;margin-bottom:1rem}
 h1{font-size:1rem;margin:0 0 .25rem;word-break:break-all}
 p{margin:.25rem 0;color:#686763}
 p.err{color:#b91c1c}
 input[type=file]{display:block;width:100%;margin-top:1rem;font:inherit}
 button{margin-top:1rem;font:inherit;background:#17160f;color:#fff;border:1.5px solid #17160f;padding:.5rem 1rem;cursor:pointer}
 button:hover{background:#2f3bff;border-color:#2f3bff}
-</style></head><body><main>`
+</style></head><body><main><img class="logo" src="/favicon.svg" alt="drop">`
 
 const pageTail = `</main></body></html>`
 
