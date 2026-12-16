@@ -500,7 +500,7 @@ export class DropApp extends LitElement {
     // Once a passkey exists, enrolling is rare: keep it out of the way behind a link.
     const showForm = !this.enrolled || this.showEnroll
     return html`
-      <div class="brand"><img src="/favicon.svg" alt="" /><page-header heading="drop" description="Private file drop. Sign in with a passkey."></page-header></div>
+      <div class="brand"><img src="/favicon.svg" alt="" /><page-header heading="drop" description="Private and secure file sharing"></page-header></div>
       ${this.error ? html`<ui-admonition variant="danger">${this.error}</ui-admonition>` : nothing}
       <section class="panel">
         ${this.enrolled
