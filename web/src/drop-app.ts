@@ -494,13 +494,13 @@ export class DropApp extends LitElement {
 
   private renderSignedOut() {
     if (!passkeysSupported()) {
-      return html`<page-header heading="drop"></page-header>
+      return html`<div class="brand"><img src="/favicon.svg" alt="" /><page-header heading="drop"></page-header></div>
         <ui-admonition variant="danger">This browser does not support passkeys.</ui-admonition>`
     }
     // Once a passkey exists, enrolling is rare: keep it out of the way behind a link.
     const showForm = !this.enrolled || this.showEnroll
     return html`
-      <page-header heading="drop" description="Private file drop. Sign in with a passkey."></page-header>
+      <div class="brand"><img src="/favicon.svg" alt="" /><page-header heading="drop" description="Private file drop. Sign in with a passkey."></page-header></div>
       ${this.error ? html`<ui-admonition variant="danger">${this.error}</ui-admonition>` : nothing}
       <section class="panel">
         ${this.enrolled
@@ -568,9 +568,9 @@ export class DropApp extends LitElement {
     const { used, quota, max_file } = this.list
     const visible = this.visibleFiles
     return html`
-      <page-header heading="drop" description="Uploads are private to your passkeys.">
+      <div class="brand"><img src="/favicon.svg" alt="" /><page-header heading="drop" description="Uploads are private to your passkeys.">
         <ui-button slot="actions" variant="secondary" @click=${() => this.signOut()}>Sign out</ui-button>
-      </page-header>
+      </page-header></div>
 
       <section class="panel">
         <comment-label>upload</comment-label>
@@ -1012,6 +1012,9 @@ export class DropApp extends LitElement {
   }
 
   static styles = css`
+    .brand { display: flex; align-items: flex-start; gap: 0.75rem; }
+    .brand img { width: 2rem; height: 2rem; margin-top: 0.15rem; flex: none; }
+    .brand page-header { flex: 1; min-width: 0; }
     :host {
       display: block;
     }

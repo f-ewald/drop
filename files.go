@@ -27,6 +27,7 @@ var allowedExt = map[string]string{
 	".zip": "application/zip", ".docx": "application/zip", ".xlsx": "application/zip", ".pptx": "application/zip",
 	".txt": "text/plain", ".md": "text/plain", ".csv": "text/plain", ".json": "text/plain",
 	".heic": "", ".heif": "", ".avif": "", ".mov": "", ".mp4": "", ".m4a": "", ".mp3": "", ".wav": "",
+	".stl": "", // binary STL has an arbitrary 80-byte header: nothing to sniff
 }
 
 // Only these raster types are ever shown inline; everything else is a download.
