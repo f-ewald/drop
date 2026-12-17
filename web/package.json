@@ -9,7 +9,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@f-ewald/components": "^1.57.0",
+    "@f-ewald/components": "^1.58.1",
     "@fontsource/space-mono": "^5.2.9",
     "lit": "^3.3.3"
   },
