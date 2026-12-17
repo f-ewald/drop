@@ -173,6 +173,7 @@ func (a *app) routes() (http.Handler, error) {
 	mux.HandleFunc("GET /api/files", a.require(a.handleListFiles))
 	mux.HandleFunc("POST /api/files", a.requireUploader(a.handleUpload)) // session or upload token
 	mux.HandleFunc("GET /api/files/{id}", a.require(a.handleDownload))
+	mux.HandleFunc("GET /api/files/{id}/thumb", a.require(a.handleThumb))
 	mux.HandleFunc("PATCH /api/files/{id}", a.require(a.handlePatchFile))
 	mux.HandleFunc("DELETE /api/files/{id}", a.require(a.handleDeleteFile))
 

@@ -20,6 +20,9 @@ import '@f-ewald/components/radio-pills.js'
 import '@f-ewald/components/dropdown-button.js'
 import '@f-ewald/components/copy-link-button.js'
 import '@f-ewald/components/blur-background.js'
+import '@f-ewald/components/icon-button.js'
+import '@f-ewald/components/stl-viewer.js'
+import { iconCube, iconDocument, iconEye, iconPhoto } from '@f-ewald/components/icons.js'
 import { notifyError, notifySuccess } from '@f-ewald/components/toast-notification.js'
 import '@f-ewald/components/toast-notification.js'
 import {
@@ -55,6 +58,15 @@ interface Upload {
 type Ceremony = { id: string; options: unknown }
 
 const NO_FOLDER = '\u0000none'
+
+/** Types the server can thumbnail; other images get a placeholder. */
+const THUMB_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif'])
+const ext = (name: string) => name.slice(name.lastIndexOf('.') + 1).toLowerCase()
+const isStl = (f: FileMeta) => ext(f.name) === 'stl'
+// Cells render inside data-table's shadow DOM, where this component's styles don't reach: style them inline.
+const THUMB_STYLE =
+  'display:flex;align-items:center;justify-content:center;width:3rem;height:3rem;object-fit:cover;background:var(--ui-surface-muted,#f0f0f0);color:var(--ui-text-muted,#686763)'
+const isImage = (f: FileMeta) => f.content_type.startsWith('image/') || ['heic', 'heif', 'avif'].includes(ext(f.name))
 
 const EXPIRY_OPTIONS = [
   { value: '1', label: '1 hour' },
@@ -113,6 +125,8 @@ export class DropApp extends LitElement {
   @state() private moveTo = ''
   @state() private renameFor: FileMeta | null = null
   @state() private renameTo = ''
+  @state() private previewFor: FileMeta | null = null
+  @state() private noThumb = new Set<string>()
   @state() private tokenName = ''
   @state() private newToken: { name: string; token: string } | null = null
 
@@ -709,6 +723,16 @@ export class DropApp extends LitElement {
 
   private fileCell = (r: FileMeta, key: string) => {
     switch (key) {
+      case 'thumb':
+        return THUMB_TYPES.has(r.content_type) && !this.noThumb.has(r.id)
+          ? html`<img
+              style=${THUMB_STYLE}
+              src=${`/api/files/${r.id}/thumb`}
+              alt=""
+              loading="lazy"
+              @error=${() => (this.noThumb = new Set(this.noThumb).add(r.id))}
+            />`
+          : html`<span style=${THUMB_STYLE}>${isStl(r) ? iconCube(20) : isImage(r) ? iconPhoto(20) : iconDocument(20)}</span>`
       case 'name':
         return r.inline
           ? html`<a class="link" href=${`/api/files/${r.id}`} target="_blank" rel="noopener">${r.name}</a>`
@@ -727,7 +751,8 @@ export class DropApp extends LitElement {
         </span>`
       }
       default:
-        return html`<span class="row">
+        return html`<span style="display:flex;align-items:center;gap:0.5rem">
+          ${isStl(r) ? html`<icon-button label="Preview" .icon=${iconEye(18)} @click=${() => (this.previewFor = r)}></icon-button>` : nothing}
           <ui-button size="sm" variant="secondary" href=${`/api/files/${r.id}?download=1`}>Download</ui-button>
           <dropdown-button
             size="sm"
@@ -750,6 +775,7 @@ export class DropApp extends LitElement {
     return html`<data-table
       class="files"
       .columns=${[
+        { key: 'thumb', label: '' },
         { key: 'name', label: 'Name' },
         { key: 'folder', label: 'Folder' },
         { key: 'size', label: 'Size', align: 'end' },
@@ -975,6 +1001,14 @@ export class DropApp extends LitElement {
         </form>
       </modal-dialog>
 
+      <modal-dialog size="lg" heading=${this.previewFor?.name ?? 'Preview'} ?open=${!!this.previewFor} @panel-close=${() => (this.previewFor = null)}>
+        ${this.previewFor
+          ? html`<div class="stack">
+              <stl-viewer src=${`/api/files/${this.previewFor.id}?download=1`} label=${this.previewFor.name}></stl-viewer>
+            </div>`
+          : nothing}
+      </modal-dialog>
+
       <modal-dialog heading="Rename" ?open=${!!this.renameFor} @panel-close=${() => (this.renameFor = null)}>
         <form
           class="stack"
@@ -1072,7 +1106,7 @@ export class DropApp extends LitElement {
     .logo { width: 2rem; height: 2rem; margin-top: 0.15rem; flex: none; }
     .logo:hover .line { opacity: 0; }
     /* Falls out the bottom and back in from the top; 13 of 23 units is the way out, so the speed stays constant. */
-    .logo:hover .arrow { animation: fall 1.2s linear infinite; }
+    .logo:hover .arrow { animation: fall 1s linear infinite; }
     @keyframes fall {
       0% { transform: translateY(0); }
       56.5% { transform: translateY(13px); }

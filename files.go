@@ -337,6 +337,7 @@ func (a *app) handleDeleteFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	os.Remove(a.filePath(m.ID))
+	os.Remove(a.thumbPath(m.ID))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 

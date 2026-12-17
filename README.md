@@ -20,6 +20,9 @@ using the `blueprint` theme of `@f-ewald/components`.
 
 - **Folders + search**: single-level folders; search and folder filtering run in the browser.
 - **Rename**: the extension is fixed, since the upload's bytes were checked against it.
+- **Thumbnails**: JPEG/PNG/GIF get a 96px JPEG made on first view (`GET /api/files/{id}/thumb`, cached in
+  `DROP_DATA/thumbs`, one decode at a time, images over 60 megapixels refused); other types show an icon.
+- **STL preview**: the eye button opens a rotatable 3D view (`stl-viewer`), which downloads the file only then.
 - **Publish**: serves a file at `/p/f/<id>/<name>` (unguessable, unlisted). Unpublish takes effect within about a minute.
 - **Share links** (`/s/<token>`): expiry plus an optional download cap. The link opens a landing page; only its
   Download button (a POST) counts, so chat previews can't use it up. Ranged/resumed downloads each count.

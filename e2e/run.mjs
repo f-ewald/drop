@@ -96,6 +96,31 @@ try {
     await row(to).waitFor()
   }
 
+  step('images get a server thumbnail; STL gets a placeholder and an on-demand 3D preview')
+  // 2x1 red PNG
+  writeFileSync(join(dir, 'dot.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4z8AARAAI/gH/xp559wAAAABJRU5ErkJggg==', 'base64'))
+  const corners = ['0 0 0', '1 0 0', '0 1 0', '0 0 1']
+  const facets = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]]
+    .map((f) => `facet normal 0 0 0\nouter loop\n${f.map((i) => `vertex ${corners[i]}`).join('\n')}\nendloop\nendfacet`)
+  writeFileSync(join(dir, 'tetra.stl'), `solid t\n${facets.join('\n')}\nendsolid t\n`)
+  await page.locator('drop-zone input[type=file]').setInputFiles([join(dir, 'dot.png'), join(dir, 'tetra.stl')])
+  await row('tetra.stl').waitFor()
+  await page.waitForFunction(() => {
+    const img = document.querySelector('drop-app').shadowRoot.querySelector('data-table.files').shadowRoot.querySelector('img[src$="/thumb"]')
+    return img?.complete && img.naturalWidth === 2
+  })
+  assert.equal(await row('hello.txt').locator('img').count(), 0, 'text files get a placeholder')
+  await row('tetra.stl').getByRole('button', { name: 'Preview' }).click()
+  const viewer = page.locator('stl-viewer')
+  await viewer.getByRole('img', { name: /tetra\.stl/ }).waitFor()
+  await page.waitForFunction(() => {
+    const v = document.querySelector('drop-app').shadowRoot.querySelector('stl-viewer')
+    return v && v.shadowRoot.querySelector('canvas').width > 1 && !v.shadowRoot.querySelector('.status')
+  })
+  if (shots) await page.screenshot({ path: `${shots}/4-stl-preview.png` })
+  await page.keyboard.press('Escape')
+  await viewer.waitFor({ state: 'detached' })
+
   step('move to a folder; folder pills filter')
   await rowAction('hello.txt', 'Move to folder')
   await page.locator('modal-dialog[heading="Move to folder"] input').fill('Docs')
@@ -178,7 +203,7 @@ try {
 
   step('metrics reflect all of it')
   const metrics = await (await fetch(METRICS)).text()
-  for (const want of [/^drop_files 4$/m, /drop_downloads_total\{kind="share"\} 1/, /drop_downloads_total\{kind="public"\} 1/,
+  for (const want of [/^drop_files 6$/m, /^http_requests_total\{.*route="GET \/api\/files\/\{id\}\/thumb"/m, /drop_downloads_total\{kind="share"\} 1/, /drop_downloads_total\{kind="public"\} 1/,
     /drop_uploads_total\{result="ok",source="link"\} 1/, /drop_uploads_total\{result="rejected_type",source="api"\} 1/,
     /drop_logins_total\{result="ok"\}/, /^go_goroutines /m, /^http_requests_total\{.*route="POST \/s\/\{token\}\/download"/m]) {
     assert.match(metrics, want)
