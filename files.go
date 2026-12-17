@@ -285,7 +285,7 @@ func (a *app) handlePublic(w http.ResponseWriter, r *http.Request) {
 	a.serveFile(w, r, m, true, "public, max-age=60")
 }
 
-// handlePatchFile moves a file to a folder and/or publishes / unpublishes it.
+// handlePatchFile renames, moves and/or publishes / unpublishes a file.
 func (a *app) handlePatchFile(w http.ResponseWriter, r *http.Request) {
 	m, ok := a.lookup(r.PathValue("id"))
 	if !ok {
@@ -293,6 +293,7 @@ func (a *app) handlePatchFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
+		Name      *string `json:"name"`
 		Folder    *string `json:"folder"`
 		Published *bool   `json:"published"`
 	}
@@ -301,13 +302,22 @@ func (a *app) handlePatchFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad request")
 		return
 	}
+	if in.Name != nil {
+		name := cleanName(strings.TrimSpace(*in.Name))
+		// The bytes were checked against the original extension, so it can't change.
+		if strings.TrimSpace(*in.Name) == "" || !strings.EqualFold(filepath.Ext(name), filepath.Ext(m.Name)) {
+			writeErr(w, http.StatusBadRequest, "name can't be empty or change the extension ("+filepath.Ext(m.Name)+")")
+			return
+		}
+		m.Name = name
+	}
 	if in.Folder != nil {
 		m.Folder = cleanFolder(*in.Folder)
 	}
 	if in.Published != nil {
 		m.Published = *in.Published
 	}
-	if _, err := a.db.Exec(`UPDATE files SET folder=?, published=? WHERE id=?`, m.Folder, m.Published, m.ID); err != nil {
+	if _, err := a.db.Exec(`UPDATE files SET name=?, folder=?, published=? WHERE id=?`, m.Name, m.Folder, m.Published, m.ID); err != nil {
 		writeErr(w, 500, "internal error")
 		return
 	}

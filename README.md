@@ -19,6 +19,7 @@ using the `blueprint` theme of `@f-ewald/components`.
 ## Sharing and receiving files
 
 - **Folders + search**: single-level folders; search and folder filtering run in the browser.
+- **Rename**: the extension is fixed, since the upload's bytes were checked against it.
 - **Publish**: serves a file at `/p/f/<id>/<name>` (unguessable, unlisted). Unpublish takes effect within about a minute.
 - **Share links** (`/s/<token>`): expiry plus an optional download cap. The link opens a landing page; only its
   Download button (a POST) counts, so chat previews can't use it up. Ranged/resumed downloads each count.
@@ -63,3 +64,7 @@ go test -race ./...                 # backend
 cd web && npm ci && npm run build   # frontend into web/dist (embedded into the binary)
 node e2e/run.mjs                    # real passkey ceremonies in Chrome with a virtual authenticator
 ```
+
+## License
+
+BSD 3-Clause, see [LICENSE](LICENSE).

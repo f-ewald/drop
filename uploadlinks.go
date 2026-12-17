@@ -12,7 +12,7 @@ import (
 )
 
 // An upload link is a pre-signed, single-use invitation for someone without a
-// passkey to send you exactly one file. They see a plain form; they never see
+// login to send you exactly one file. They see a plain form; they never see
 // your files, other links or anything else. The file lands in a private folder.
 
 const (

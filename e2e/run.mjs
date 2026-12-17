@@ -59,7 +59,7 @@ try {
   await page.getByText('invalid or expired').waitFor()
   await page.locator('input.input').first().fill(code)
   await page.getByRole('button', { name: 'Enroll', exact: true }).click()
-  await page.getByText('Uploads are private to your passkeys.').waitFor()
+  await page.getByText('Uploads are private to your login.').waitFor()
   const reuse = await fetch(`${ORIGIN}/api/register/begin`, { method: 'POST', body: JSON.stringify({ code }), headers: { Origin: ORIGIN, 'Content-Type': 'application/json' } })
   assert.equal(reuse.status, 403, 'enrollment code must be single use')
 
@@ -87,6 +87,14 @@ try {
   await page.getByText('No matches').waitFor()
   await page.locator('search-field input').fill('')
   await row('paste-').waitFor()
+
+  step('rename keeps the extension')
+  for (const [from, to] of [['hello.txt', 'hello-renamed.txt'], ['hello-renamed.txt', 'hello.txt']]) {
+    await rowAction(from, 'Rename')
+    await page.locator('modal-dialog[heading="Rename"] input').fill(to)
+    await page.getByRole('button', { name: 'Rename', exact: true }).click()
+    await row(to).waitFor()
+  }
 
   step('move to a folder; folder pills filter')
   await rowAction('hello.txt', 'Move to folder')
@@ -155,7 +163,7 @@ try {
 
   step('upload token uploads and nothing else')
   await page.reload()
-  await page.getByText('Uploads are private to your passkeys.').waitFor()
+  await page.getByText('Uploads are private to your login.').waitFor()
   await page.locator('input[aria-label="Token name"]').fill('E2E token')
   await page.getByRole('button', { name: 'Create token' }).click()
   const token = (await page.locator('.code.wrap').innerText()).trim()

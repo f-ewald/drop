@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Upload tokens let scripts and phone Shortcuts add files without a passkey.
+// Upload tokens let scripts and phone Shortcuts add files without a login.
 // They can do exactly one thing: POST /api/files. They cannot list, read or delete.
 const tokenPrefix = "drop_"
 

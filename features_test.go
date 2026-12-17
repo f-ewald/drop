@@ -120,6 +120,16 @@ func TestFoldersAndMove(t *testing.T) {
 	if rec := jsonReq(h, "PATCH", "/api/files/"+m.ID, map[string]string{"folder": ""}, c); !strings.Contains(rec.Body.String(), `"folder":""`) {
 		t.Errorf("clear folder = %s", rec.Body)
 	}
+	rec = jsonReq(h, "PATCH", "/api/files/"+m.ID, map[string]string{"name": " ../Beach.PNG "}, c)
+	jsonBody(t, rec, &m)
+	if m.Name != "Beach.PNG" {
+		t.Fatalf("renamed = %+v", m)
+	}
+	for _, bad := range []string{"beach.html", "  ", "beach"} {
+		if rec := jsonReq(h, "PATCH", "/api/files/"+m.ID, map[string]string{"name": bad}, c); rec.Code != 400 {
+			t.Errorf("rename to %q = %d", bad, rec.Code)
+		}
+	}
 	if got := cleanFolder(strings.Repeat("é", 100)); len(got) > 60 {
 		t.Errorf("folder not capped: %d bytes", len(got))
 	}

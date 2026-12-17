@@ -19,6 +19,7 @@ import '@f-ewald/components/search-field.js'
 import '@f-ewald/components/radio-pills.js'
 import '@f-ewald/components/dropdown-button.js'
 import '@f-ewald/components/copy-link-button.js'
+import '@f-ewald/components/blur-background.js'
 import { notifyError, notifySuccess } from '@f-ewald/components/toast-notification.js'
 import '@f-ewald/components/toast-notification.js'
 import {
@@ -35,6 +36,13 @@ import {
   type UploadLink,
 } from './api'
 import { createPasskey, passkeysSupported, usePasskey } from './webauthn'
+
+/** The favicon, inline so the arrow can fall through on hover. */
+const logo = html`<svg class="logo" viewBox="0 0 16 16" aria-hidden="true">
+  <rect width="16" height="16" fill="#2f3bff" />
+  <path class="arrow" d="M8 3v7M5 7l3 3 3-3" stroke="white" stroke-width="1.5" fill="none" />
+  <path class="line" d="M4 13h8" stroke="white" stroke-width="1.5" fill="none" />
+</svg>`
 
 interface Upload {
   id: number
@@ -103,6 +111,8 @@ export class DropApp extends LitElement {
   @state() private shareResult: { url: string; expires: number; max: number } | null = null
   @state() private moveFor: FileMeta | null = null
   @state() private moveTo = ''
+  @state() private renameFor: FileMeta | null = null
+  @state() private renameTo = ''
   @state() private tokenName = ''
   @state() private newToken: { name: string; token: string } | null = null
 
@@ -317,13 +327,26 @@ export class DropApp extends LitElement {
 
   private async send(file: File, folder: string, u: Upload) {
     try {
-      await uploadFile(file, folder, (p) => this.patch(u, { progress: p }))
+      const m = await uploadFile(file, folder, (p) => this.patch(u, { progress: p }))
       this.patch(u, { progress: 1, done: true })
+      setTimeout(() => (this.uploads = this.uploads.filter((x) => x.id !== u.id)), 5000)
       await this.loadAll()
+      this.flash(m.id)
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) return this.handleError(e)
       this.patch(u, { error: e instanceof Error ? e.message : String(e) })
     }
+  }
+
+  /** Fades a yellow background out of a just-uploaded file's row. */
+  private async flash(id: string) {
+    await this.updateComplete
+    const table = this.renderRoot.querySelector<LitElement>('data-table.files')
+    await table?.updateComplete
+    const i = this.visibleFiles.findIndex((f) => f.id === id)
+    // shortcut: reaches into data-table's shadow DOM; switch to a row part/class hook if the component gains one.
+    const row = i < 0 ? undefined : table?.shadowRoot?.querySelectorAll('tbody tr')[i]
+    row?.animate([{ backgroundColor: 'rgb(255 221 0 / 0.5)' }, { backgroundColor: 'transparent' }], { duration: 3000, easing: 'ease-in' })
   }
 
   private rejected(e: CustomEvent<{ rejected: { file: File; reason: string }[] }>) {
@@ -364,6 +387,17 @@ export class DropApp extends LitElement {
       await this.loadAll()
     } catch (e) {
       this.handleError(e, 'Could not move')
+    }
+  }
+
+  private async confirmRename() {
+    if (!this.renameFor) return
+    try {
+      await api(`/api/files/${this.renameFor.id}`, { method: 'PATCH', json: { name: this.renameTo } })
+      this.renameFor = null
+      await this.loadAll()
+    } catch (e) {
+      this.handleError(e, 'Could not rename')
     }
   }
 
@@ -460,6 +494,10 @@ export class DropApp extends LitElement {
         return this.setPublished(f, false)
       case 'copy-public':
         return this.copy(this.publicUrl(f), 'Public link')
+      case 'rename':
+        this.renameTo = f.name
+        this.renameFor = f
+        return
       case 'move':
         this.moveTo = f.folder
         this.moveFor = f
@@ -488,19 +526,20 @@ export class DropApp extends LitElement {
 
   render() {
     if (this.view === 'loading') return html`<main><p class="muted">loading…</p></main>`
-    return html`<main>${this.view === 'app' ? this.renderApp() : this.renderSignedOut()}</main>
+    return html`<div class="bg"><blur-background contained></blur-background></div>
+      <main>${this.view === 'app' ? this.renderApp() : this.renderSignedOut()}</main>
       <toast-notification></toast-notification>`
   }
 
   private renderSignedOut() {
     if (!passkeysSupported()) {
-      return html`<div class="brand"><img src="/favicon.svg" alt="" /><page-header heading="drop"></page-header></div>
+      return html`<div class="brand">${logo}<page-header heading="drop"></page-header></div>
         <ui-admonition variant="danger">This browser does not support passkeys.</ui-admonition>`
     }
     // Once a passkey exists, enrolling is rare: keep it out of the way behind a link.
     const showForm = !this.enrolled || this.showEnroll
     return html`
-      <div class="brand"><img src="/favicon.svg" alt="" /><page-header heading="drop" description="Private and secure file sharing"></page-header></div>
+      <div class="brand">${logo}<page-header heading="drop" description="Private and secure file sharing"></page-header></div>
       ${this.error ? html`<ui-admonition variant="danger">${this.error}</ui-admonition>` : nothing}
       <section class="panel">
         ${this.enrolled
@@ -568,7 +607,7 @@ export class DropApp extends LitElement {
     const { used, quota, max_file } = this.list
     const visible = this.visibleFiles
     return html`
-      <div class="brand"><img src="/favicon.svg" alt="" /><page-header heading="drop" description="Uploads are private to your passkeys.">
+      <div class="brand">${logo}<page-header heading="drop" description="Uploads are private to your login.">
         <ui-button slot="actions" variant="secondary" @click=${() => this.signOut()}>Sign out</ui-button>
       </page-header></div>
 
@@ -617,7 +656,7 @@ export class DropApp extends LitElement {
               ></search-field>
               ${this.renderFolderPills()}
               ${visible.length
-                ? html`<div class="scroll">${this.renderFiles(visible)}</div>`
+                ? html`<div class="files-scroll">${this.renderFiles(visible)}</div>`
                 : html`<empty-state size="sm" heading="No matches" description="Try a different search or folder."></empty-state>`}
             `
           : html`<empty-state heading="Nothing here yet" description="Dropped files show up here."></empty-state>`}
@@ -633,7 +672,7 @@ export class DropApp extends LitElement {
       <section class="panel">
         <comment-label>upload_links</comment-label>
         <p class="muted">
-          Let someone without a passkey send you one file. The link works once, expires, and can't show them anything.
+          Let someone without a login send you one file. The link works once, expires, and can't show them anything.
         </p>
         ${this.uploadLinks.length ? html`<div class="scroll">${this.renderUploadLinks()}</div>` : nothing}
         <div class="row"><ui-button variant="secondary" @click=${() => this.openUploadLink()}>New upload link</ui-button></div>
@@ -697,6 +736,7 @@ export class DropApp extends LitElement {
               { value: 'share', label: 'Share link…' },
               r.published ? { value: 'unpublish', label: 'Unpublish' } : { value: 'publish', label: 'Publish (public link)' },
               ...(r.published ? [{ value: 'copy-public', label: 'Copy public link' }] : []),
+              { value: 'rename', label: 'Rename…' },
               { value: 'move', label: 'Move to folder…' },
               { value: 'delete', label: 'Delete', danger: true },
             ]}
@@ -708,6 +748,7 @@ export class DropApp extends LitElement {
 
   private renderFiles(rows: FileMeta[]) {
     return html`<data-table
+      class="files"
       .columns=${[
         { key: 'name', label: 'Name' },
         { key: 'folder', label: 'Folder' },
@@ -934,6 +975,21 @@ export class DropApp extends LitElement {
         </form>
       </modal-dialog>
 
+      <modal-dialog heading="Rename" ?open=${!!this.renameFor} @panel-close=${() => (this.renameFor = null)}>
+        <form
+          class="stack"
+          @submit=${(e: Event) => {
+            e.preventDefault()
+            this.confirmRename()
+          }}
+        >
+          <form-field label="Name" hint="The extension stays the same.">
+            <input class="input" autofocus .value=${this.renameTo} @input=${(e: InputEvent) => (this.renameTo = (e.target as HTMLInputElement).value)} />
+          </form-field>
+          <div class="row"><ui-button type="submit" variant="primary" ?disabled=${!this.renameTo.trim()}>Rename</ui-button></div>
+        </form>
+      </modal-dialog>
+
       <modal-dialog heading="New upload link" ?open=${this.ulOpen} @panel-close=${() => (this.ulOpen = false)}>
         <div class="stack">
           ${this.ulResult
@@ -1013,10 +1069,39 @@ export class DropApp extends LitElement {
 
   static styles = css`
     .brand { display: flex; align-items: flex-start; gap: 0.75rem; }
-    .brand img { width: 2rem; height: 2rem; margin-top: 0.15rem; flex: none; }
+    .logo { width: 2rem; height: 2rem; margin-top: 0.15rem; flex: none; }
+    .logo:hover .line { opacity: 0; }
+    /* Falls out the bottom and back in from the top; 13 of 23 units is the way out, so the speed stays constant. */
+    .logo:hover .arrow { animation: fall 1.2s linear infinite; }
+    @keyframes fall {
+      0% { transform: translateY(0); }
+      56.5% { transform: translateY(13px); }
+      56.51% { transform: translateY(-10px); }
+      100% { transform: translateY(0); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .logo:hover .arrow { animation: none; }
+    }
     .brand page-header { flex: 1; min-width: 0; }
     :host {
       display: block;
+      position: relative;
+      isolation: isolate;
+    }
+    /* The glow covers the first screen and scrolls away with the page. */
+    .bg {
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 100svh;
+      z-index: -1;
+    }
+    /* modal-dialog leaves its body unpadded on purpose; the content pads itself. */
+    modal-dialog > .stack {
+      padding: 1rem;
+    }
+    /* Only scroll the files table on narrow screens: a scroll box clips the row menus. */
+    @media (max-width: 40rem) {
+      .files-scroll { overflow-x: auto; }
     }
     main {
       max-width: 56rem;
